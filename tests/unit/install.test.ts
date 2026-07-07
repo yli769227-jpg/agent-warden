@@ -108,6 +108,32 @@ describe('warden install', () => {
     expect(orig?.command).toBe('npx');
   });
 
+  test('3b. generated config, backup, and config dir are owner-only (contain MCP secrets)', () => {
+    if (process.platform === 'win32') return; // POSIX modes only
+    const cfgPath = writeClaudioCfg(homeDir, {
+      mcpServers: {
+        gh: { command: 'node', args: ['/path/to/github-mcp.js'], env: { GITHUB_TOKEN: 'super-secret-tok' } },
+      },
+    });
+
+    runCLI(['install'], homeDir, configDir);
+
+    const wardenCfgPath = path.join(configDir, 'gh.yaml');
+    const backupPath = `${cfgPath}.warden-backup`;
+
+    // Sanity: the generated config really does inline the credential.
+    expect(fs.readFileSync(wardenCfgPath, 'utf8')).toContain('super-secret-tok');
+
+    const cfgMode = fs.statSync(wardenCfgPath).mode & 0o777;
+    const backupMode = fs.statSync(backupPath).mode & 0o777;
+    const dirMode = fs.statSync(configDir).mode & 0o777;
+
+    expect(cfgMode & 0o077).toBe(0);    // no group/other access
+    expect(cfgMode).toBe(0o600);
+    expect(backupMode & 0o077).toBe(0);
+    expect(dirMode).toBe(0o700);
+  });
+
   test('4. dry-run does not modify files', () => {
     const cfgPath = writeClaudioCfg(homeDir, {
       mcpServers: { fs: { command: 'npx', args: [] } },
