@@ -87,7 +87,9 @@ export class LogRotator {
       finalPath = `${rotatedRaw}.gz`;
       const src  = fs.createReadStream(rotatedRaw);
       const gz   = zlib.createGzip({ level: zlib.constants.Z_BEST_COMPRESSION });
-      const dest = fs.createWriteStream(finalPath);
+      // Preserve the 0600 protection the live audit log is created with; the
+      // default createWriteStream mode (0644) would expose rotated history.
+      const dest = fs.createWriteStream(finalPath, { mode: 0o600 });
       await pipeline(src, gz, dest);
       fs.unlinkSync(rotatedRaw);
     } else {

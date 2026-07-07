@@ -153,4 +153,31 @@ describe('createScrubber', () => {
     expect(result.secret).toBe(REDACTED);
     expect(result.safe).toBe('hello');
   });
+
+  // -------------------------------------------------------------------------
+  // 11. Modern standalone key formats embedded in free text under a
+  //     non-sensitive key must still be redacted (previously leaked).
+  // -------------------------------------------------------------------------
+  test('11. OpenAI/Anthropic sk- keys in free text are redacted', () => {
+    const scrub = createScrubber();
+    const out = scrub({
+      message: 'here is the key sk-ant-api03-AbCdEf012345_6789-XyZ done',
+    }) as { message: string };
+    expect(out.message).toContain(REDACTED);
+    expect(out.message).not.toContain('sk-ant-api03');
+    expect(out.message).toContain('here is the key');
+  });
+
+  test('12. Slack, Google API key and JWT are redacted', () => {
+    const scrub = createScrubber();
+    const out = scrub({
+      slack: 'token is xoxb-123456789012-abcdefABCDEF here',
+      gmap: 'AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe', // canonical 39-char key
+      jwt: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcDEF123-_x',
+    }) as { slack: string; gmap: string; jwt: string };
+    expect(out.slack).toContain(REDACTED);
+    expect(out.slack).not.toContain('xoxb-');
+    expect(out.gmap).toBe(REDACTED);
+    expect(out.jwt).toBe(REDACTED);
+  });
 });

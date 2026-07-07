@@ -193,6 +193,18 @@ function cmdUnkill(): void {
 
 // ─── Command: log ─────────────────────────────────────────────────────────────
 
+/**
+ * Neutralize C0/C1 control characters (including ANSI/OSC escape sequences)
+ * from strings that originate at the untrusted downstream boundary (tool
+ * names, reasons, error text) before they are rendered to the operator's
+ * terminal. Without this a malicious downstream MCP server could emit escape
+ * sequences to spoof/overwrite the very audit output used to review it.
+ */
+function stripControl(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\x00-\x1f\x7f-\x9f]/g, '\uFFFD');
+}
+
 function formatAuditLine(line: string): string {
   if (!line.trim()) return '';
 
@@ -200,11 +212,11 @@ function formatAuditLine(line: string): string {
   try {
     entry = JSON.parse(line) as AuditEntry;
   } catch {
-    return pc.dim(line);
+    return pc.dim(stripControl(line));
   }
 
-  const ts = pc.dim(entry.ts ?? '');
-  const tool = pc.bold(entry.tool ?? '?');
+  const ts = pc.dim(stripControl(entry.ts ?? ''));
+  const tool = pc.bold(stripControl(entry.tool ?? '?'));
 
   let verdict: string;
   switch (entry.verdict) {
@@ -218,12 +230,12 @@ function formatAuditLine(line: string): string {
       verdict = pc.bgRed(pc.white('KILLED'));
       break;
     default:
-      verdict = pc.yellow(String(entry.verdict).padEnd(6));
+      verdict = pc.yellow(stripControl(String(entry.verdict)).padEnd(6));
   }
 
   const duration = entry.durationMs != null ? pc.dim(` (${entry.durationMs}ms)`) : '';
-  const reason = entry.reason ? pc.dim(` — ${entry.reason}`) : '';
-  const error = entry.error ? pc.red(` [error: ${entry.error}]`) : '';
+  const reason = entry.reason ? pc.dim(` — ${stripControl(entry.reason)}`) : '';
+  const error = entry.error ? pc.red(` [error: ${stripControl(entry.error)}]`) : '';
 
   return `${ts} ${verdict} ${tool}${duration}${reason}${error}`;
 }
@@ -740,9 +752,16 @@ scrubber:
 
 // ─── Command: export ──────────────────────────────────────────────────────────
 
-/** Escape a CSV field: wrap in quotes if it contains comma, quote, or newline. */
+/** Escape a CSV field: wrap in quotes if it contains comma, quote, or newline.
+ *  Also neutralize spreadsheet formula injection: audit fields (tool name,
+ *  reason, …) come from the untrusted downstream boundary, so a value starting
+ *  with =, +, -, @, tab, or CR is prefixed with a single quote so Excel/Sheets
+ *  treats it as text rather than executing it (OWASP CSV-injection guidance). */
 function csvField(value: unknown): string {
-  const str = value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
+  let str = value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (str.includes(',') || str.includes('"') || str.includes('\n')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -2501,7 +2520,7 @@ async function cmdArchive(flags: string[]): Promise<void> {
   // ── Write gzip archive ─────────────────────────────────────────────────────
   await new Promise<void>((resolve, reject) => {
     const gzip = zlib.createGzip({ level: 9 });
-    const out  = fs.createWriteStream(archiveFile);
+    const out  = fs.createWriteStream(archiveFile, { mode: 0o600 });
     gzip.pipe(out);
     for (const line of toArchive) gzip.write(line + '\n');
     gzip.end();
@@ -2512,7 +2531,9 @@ async function cmdArchive(flags: string[]): Promise<void> {
   // ── Rewrite live log without archived entries ──────────────────────────────
   if (!noDelete) {
     const tmp = logFile + '.tmp';
-    fs.writeFileSync(tmp, toKeep.join('\n') + (toKeep.length > 0 ? '\n' : ''), 'utf8');
+    // 0o600 so the rewritten live audit log keeps its owner-only protection
+    // (audit.ts creates it 0600; a plain writeFileSync here would drop to 0644).
+    fs.writeFileSync(tmp, toKeep.join('\n') + (toKeep.length > 0 ? '\n' : ''), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, logFile);
   }
 
@@ -5989,7 +6010,8 @@ async function cmdInstall(flags: string[]): Promise<void> {
     }
   }
 
-  fs.mkdirSync(configDir, { recursive: true });
+  // 0o700: generated per-server configs below inline MCP `env` credentials.
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
 
   // Group changes by config file so we only rewrite each file once
   const byConfig = new Map<string, Change[]>();
@@ -6008,7 +6030,9 @@ async function cmdInstall(flags: string[]): Promise<void> {
     // Backup original
     const backupPath = `${cfgPath}.warden-backup`;
     if (!fs.existsSync(backupPath)) {
-      fs.writeFileSync(backupPath, raw, 'utf8');
+      // The backup is a verbatim copy of the Claude config, which may hold
+      // MCP `env` secrets — keep it owner-only, not world-readable (0644).
+      fs.writeFileSync(backupPath, raw, { encoding: 'utf8', mode: 0o600 });
       console.log(pc.dim(`  Backup: ${backupPath}`));
     }
 
@@ -6037,7 +6061,9 @@ async function cmdInstall(flags: string[]): Promise<void> {
       }
       wCfgLines.push('', 'policy:', '  defaultAction: allow', '', 'scrubber:', '  enabled: true', '');
 
-      fs.writeFileSync(change.wardenCfgPath, wCfgLines.join('\n'), 'utf8');
+      // Generated config inlines the server's MCP `env` credentials — write
+      // owner-only so a co-resident user can't read them (was default 0644).
+      fs.writeFileSync(change.wardenCfgPath, wCfgLines.join('\n'), { encoding: 'utf8', mode: 0o600 });
 
       // Replace MCP server entry with warden proxy
       mcpServers[change.serverName] = {

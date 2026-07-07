@@ -41,6 +41,19 @@ const _DEFAULT_REGEXES: readonly RegExp[] = [
 
   // HTTP Authorization: Bearer …
   /Bearer\s+[A-Za-z0-9\-._~+/]+=*/g,
+
+  // OpenAI / Anthropic API keys (sk-…, sk-ant-api03-…) as standalone tokens,
+  // even when embedded in free text under a non-sensitive key.
+  /sk-(ant-)?[A-Za-z0-9_-]{16,}/g,
+
+  // Slack tokens (bot / user / app / refresh / legacy).
+  /xox[baprs]-[A-Za-z0-9-]{10,}/g,
+
+  // Google API keys.
+  /AIza[0-9A-Za-z_-]{35}/g,
+
+  // JSON Web Tokens (header.payload.signature).
+  /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
 ];
 
 /** Compiled { source, flags } used to stamp out fresh RegExp instances. */

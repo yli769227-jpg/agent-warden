@@ -193,6 +193,19 @@ describe('LogRotator.rotate() — compress: true (default)', () => {
     expect(decompressed).toBe(content);
   });
 
+  test('12b. compressed backup keeps 0600 perms (not group/world readable)', async () => {
+    if (process.platform === 'win32') return; // POSIX modes only
+    const logFile = path.join(tmpDir, 'audit.jsonl');
+    fs.writeFileSync(logFile, 'secret line\n'.repeat(50), { encoding: 'utf8', mode: 0o600 });
+
+    const rotator = new LogRotator(logFile, { enabled: true, compress: true });
+    const finalPath = await rotator.rotate();
+
+    const mode = fs.statSync(finalPath).mode & 0o777;
+    expect(mode & 0o077).toBe(0); // no group/other bits
+    expect(mode).toBe(0o600);
+  });
+
   test('13. listBackups() returns metadata for existing .gz backups', async () => {
     const logFile = path.join(tmpDir, 'audit.jsonl');
     fs.writeFileSync(logFile, 'data\n', 'utf8');
